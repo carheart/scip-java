@@ -74,12 +74,28 @@ This means our SCIP compiler plugin was not attached to one or more JavaCompile 
     private val defaultTargetroot: Path = Paths.get("build", "scip-targetroot")
 
     private fun runBuild(): ProcessResult {
-        val gradleWrapper = index.workingDirectory.resolve("gradlew")
-        val gradleCommand =
-            if (Files.isRegularFile(gradleWrapper) && Files.isExecutable(gradleWrapper))
-                gradleWrapper.toString()
-            else "gradle"
+        val gradleCommand = resolveGradleCommand()
         return TemporaryFiles.withDirectory(index) { tmp -> runCompileCommand(tmp, gradleCommand) }
+    }
+
+    /**
+     * Resolves the Gradle executable, preferring the platform-appropriate wrapper.
+     *
+     * WINDOWS FIX, mirroring MavenBuildTool.resolveMavenScript(). `gradlew` is the POSIX shell
+     * script; Windows needs `gradlew.bat`. `Files.isExecutable()` returns true for a text file on
+     * NTFS, so the old guard did not divert to the fallback.
+     *
+     * POSIX behaviour is unchanged: `gradlew` (regular AND executable) then `gradle`.
+     */
+    private fun resolveGradleCommand(): String {
+        val wrapperBat = index.workingDirectory.resolve("gradlew.bat")
+        val wrapper = index.workingDirectory.resolve("gradlew")
+        return when {
+            isWindows && Files.isRegularFile(wrapperBat) -> wrapperBat.toString()
+            Files.isRegularFile(wrapper) && Files.isExecutable(wrapper) -> wrapper.toString()
+            isWindows -> "gradle.bat"
+            else -> "gradle"
+        }
     }
 
     private fun runCompileCommand(tmp: Path, gradleCommand: String): ProcessResult {
@@ -105,21 +121,36 @@ This means our SCIP compiler plugin was not attached to one or more JavaCompile 
         val dependenciesPath = targetroot().resolve("dependencies.txt")
         Files.deleteIfExists(dependenciesPath)
 
+        // WINDOWS FIX — every path below is interpolated into a GROOVY double-quoted string, where
+        // a backslash starts an escape sequence. A Windows temp path such as
+        // C:\Users\me\AppData\Local\Temp\scip-java-…\gradle-plugin.jar contains `\U` and `\A`,
+        // neither of which is a valid Groovy escape, so the generated init script fails to parse:
+        //
+        //     init-script.gradle: 3: Unexpected character: '"' @ line 3, column 26.
+        //
+        // and the build never starts. Worse than the hard error: a path segment beginning with
+        // b/n/t/f/r (e.g. \build, \net, \temp) IS a valid escape and would silently corrupt the
+        // path instead of failing.
+        //
+        // ALL FIVE interpolations need this, not just the one that reports the error — the parse
+        // aborts at the first, so fixing only that surfaces the next. Groovy accepts forward
+        // slashes in paths on Windows, so normalising is sufficient and needs no escaping logic.
+        // On POSIX toGroovyPath() is an identity transform.
         val script =
             """
              initscript {
-                 dependencies{ 
-                     classpath(files("${gradlePluginPath}"))
+                 dependencies{
+                     classpath(files("${gradlePluginPath.toGroovyPath()}"))
                  }
              }
 
              import org.scip_code.scip_java.gradle.ScipGradlePlugin
 
              allprojects {
-               project.ext["scipTarget"] = "${targetroot()}"
-               project.ext["javacPluginJar"] = "$pluginpath"
-               project.ext["dependenciesOut"] = "$dependenciesPath"
-               project.ext["scipKotlincJar"] = "$scipKotlincPath"
+               project.ext["scipTarget"] = "${targetroot().toGroovyPath()}"
+               project.ext["javacPluginJar"] = "${pluginpath.toGroovyPath()}"
+               project.ext["dependenciesOut"] = "${dependenciesPath.toGroovyPath()}"
+               project.ext["scipKotlincJar"] = "${scipKotlincPath.toGroovyPath()}"
                apply plugin: ScipGradlePlugin
              }
             """
@@ -130,3 +161,15 @@ This means our SCIP compiler plugin was not attached to one or more JavaCompile 
         return out
     }
 }
+
+/**
+ * Renders a path for safe interpolation into a Groovy double-quoted string.
+ *
+ * Groovy treats `\` as an escape character, so a raw Windows path either fails to parse (`\U`,
+ * `\A` — invalid escapes) or is silently corrupted (`\b`, `\n`, `\t` — valid escapes that consume
+ * the following character). Gradle accepts forward slashes in paths on Windows, so normalising the
+ * separator sidesteps escaping entirely.
+ *
+ * Identity transform on POSIX, where paths contain no backslashes.
+ */
+private fun Path.toGroovyPath(): String = toString().replace('\\', '/')

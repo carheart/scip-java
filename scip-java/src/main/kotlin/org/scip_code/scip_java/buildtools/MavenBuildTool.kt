@@ -18,12 +18,39 @@ class MavenBuildTool(index: IndexCommand) : BuildTool("Maven", index) {
 
     private val defaultTargetroot: Path = Paths.get("target", "scip-targetroot")
 
+    /**
+     * Resolves the Maven executable, preferring the platform-appropriate wrapper.
+     *
+     * WINDOWS FIX. The previous implementation probed only for a file named `mvnw`, which on
+     * Windows is the POSIX shell script — it has no PE header, so `ProcessBuilder.start()` fails
+     * with `CreateProcess error=193, %1 is not a valid Win32 application` and `scip-java index`
+     * cannot run at all on any Maven-wrapper project.
+     *
+     * Two subtleties that made the old code look correct:
+     *  - `Files.isExecutable(mvnw)` returns TRUE on Windows for a plain text file (NTFS has no
+     *    execute bit and the JDK reports read access), so the guard did not divert to the `mvn`
+     *    fallback.
+     *  - the fallback is only reached when `mvnw` is ABSENT, but a standard wrapper checkout
+     *    always contains it — so Windows took the broken branch precisely when a wrapper existed.
+     *
+     * A bare `mvn` on Windows PATH is typically `mvn.cmd`, so the non-wrapper fallback is
+     * platform-aware too. POSIX behaviour is unchanged: `mvnw` (when regular AND executable) then
+     * `mvn`.
+     */
+    private fun resolveMavenScript(): String {
+        val mvnwCmd = index.workingDirectory.resolve("mvnw.cmd")
+        val mvnw = index.workingDirectory.resolve("mvnw")
+        return when {
+            isWindows && Files.isRegularFile(mvnwCmd) -> mvnwCmd.toString()
+            Files.isRegularFile(mvnw) && Files.isExecutable(mvnw) -> mvnw.toString()
+            isWindows -> "mvn.cmd"
+            else -> "mvn"
+        }
+    }
+
     private fun runBuild(): ProcessResult =
         TemporaryFiles.withDirectory(index) { tmp ->
-            val mvnw = index.workingDirectory.resolve("mvnw")
-            val mavenScript =
-                if (Files.isRegularFile(mvnw) && Files.isExecutable(mvnw)) mvnw.toString()
-                else "mvn"
+            val mavenScript = resolveMavenScript()
             val javac =
                 Embedded.customJavac(
                     index.workingDirectory,

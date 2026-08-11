@@ -16,6 +16,16 @@ abstract class BuildTool(val name: String, protected val index: IndexCommand) {
 
     abstract fun generateScip(): Int
 
+    /**
+     * True when running on Windows.
+     *
+     * Build tools must branch on this in two places: wrapper-script selection (`mvnw.cmd` /
+     * `gradlew.bat` rather than the extensionless POSIX scripts) and any path interpolated into a
+     * generated script, where a Windows backslash is an escape character in the target language.
+     */
+    protected val isWindows: Boolean
+        get() = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+
     companion object {
         fun all(index: IndexCommand): List<BuildTool> =
             // We don't support Bazel for auto-indexing, but if it's
