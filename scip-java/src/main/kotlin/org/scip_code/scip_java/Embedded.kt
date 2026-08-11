@@ -48,9 +48,15 @@ object Embedded {
      * than the launch path. On Windows we emit `.bat` ports and name the files `javac.bat` /
      * `java.bat` so cmd.exe will dispatch them.
      *
-     * SCIP_JAVAC_LAUNCHER_JVM_OPTIONS is joined with the platform line separator: the bash shim
-     * reads it with `while read`, while the .bat splits on whitespace via `for %%O in (…)`. Both
-     * tolerate the other's separator for a single-element list, which is the common case.
+     * SCIP_JAVAC_LAUNCHER_JVM_OPTIONS is joined PER PLATFORM: a space on Windows (the .bat splits
+     * on whitespace via `for %%O in (…)`) and the line separator elsewhere (the bash shim reads it
+     * with `while read`).
+     *
+     * They are NOT interchangeable. An earlier revision joined with the line separator on both and
+     * claimed each shim "tolerates the other's separator" — true only for a SINGLE-element list.
+     * Maven passes five `-J--add-exports=…` flags, and five real newlines inside the variable break
+     * the .bat's parenthesised for-block: cmd.exe aborts silently and Maven reports a bare
+     * "Compilation failure" with no output. See the join site below.
      */
     fun customJavac(sourceroot: Path, targetroot: Path, tmp: Path): CustomJavac {
         val bin = tmp.resolve("bin")
@@ -75,8 +81,25 @@ object Embedded {
             javac,
             mapOf(
                 "SCIP_ERRORPATH" to errorpath.toString(),
+                // Joined with a SPACE on Windows, the platform line separator elsewhere.
+                //
+                // N1 (Windows live test 2026-08-11): a multi-element list broke the .bat shim.
+                // Maven's launcher options are FIVE `-J--add-exports=…` flags, and the newline
+                // join put five REAL newlines inside the environment variable. `for %%O in (%VAR%)`
+                // then expands mid-parenthesised-block, cmd.exe aborts the batch SILENTLY, and
+                // Maven reports a bare "Compilation failure" with zero captured output. Bisected
+                // with markers: the line before the loop is reached, the line after never is.
+                //
+                // The comment above claimed both shims "tolerate the other's separator" — true only
+                // for a SINGLE-element list, which is why Gradle (one option) worked and Maven
+                // (five) did not. The .bat's own comment asserts env vars "cannot hold real
+                // newlines in cmd.exe"; a process setting them via ProcessBuilder can, and does.
+                //
+                // Space is safe here for the reason the .bat already documents: these are JVM
+                // flags (-J…, -Xmx…) which never contain spaces. The bash shim reads with
+                // `while read`, so it keeps the newline join and is untouched.
                 "SCIP_JAVAC_LAUNCHER_JVM_OPTIONS" to
-                    javacLauncherJvmOptions.joinToString(System.lineSeparator()),
+                    javacLauncherJvmOptions.joinToString(if (isWindows) " " else System.lineSeparator()),
                 "SCIP_JAVAC_OPTIONS_PREFIX" to tmp.resolve("javac_newarguments").toString(),
                 "SCIP_OLD_JAVAC_OPTS" to javacopts.toString(),
                 "SCIP_PLUGINPATH" to pluginpath.toString(),
