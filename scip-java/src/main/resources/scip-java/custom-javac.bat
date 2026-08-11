@@ -13,6 +13,29 @@ rem cmd.exe has no arrays, so the two option lists are accumulated as space-join
 rem is safe here because both hold JVM flags (-Xmx…, -J…), which never contain spaces; the paths
 rem that DO contain spaces are passed as quoted -D properties instead.
 
+rem VERSION PROBE PASSTHROUGH (Windows live test, 2026-08-11).
+rem
+rem maven-compiler-plugin runs the configured compiler executable with `-version` BEFORE any
+rem compilation, to record the compiler version. This shim used to fall straight through to the
+rem SCIP injection pipeline for that call, which needs the SCIP_* variables the plugin has not
+rem set yet — so the probe died and took the whole Maven build with it:
+rem
+rem   Failed to execute goal maven-compiler-plugin:3.15.0:compile (default-compile):
+rem   Fatal error compiling: Could not retrieve version from ...\bin\javac.bat.
+rem   Exit code 255, Output: , Error: The syntax of the command is incorrect.
+rem
+rem A version probe is not a compilation: forward it to the real javac and exit. This must come
+rem BEFORE the SCIP_* guards below, because the probe legitimately runs without them set.
+rem
+rem -version and --version are both matched: javac accepts either, and which one the plugin uses
+rem depends on its version. The whole argv is forwarded rather than just the flag, so a probe
+rem carrying extra arguments still behaves exactly like a bare javac.
+for %%A in (%*) do (
+  if /I "%%~A"=="-version" ( javac %* & exit /b !ERRORLEVEL! )
+  if /I "%%~A"=="--version" ( javac %* & exit /b !ERRORLEVEL! )
+  if /I "%%~A"=="-fullversion" ( javac %* & exit /b !ERRORLEVEL! )
+)
+
 if "%SCIP_ERRORPATH%"=="" ( echo custom-javac: SCIP_ERRORPATH is unset & exit /b 1 )
 if "%SCIP_JAVAC_OPTIONS_PREFIX%"=="" ( echo custom-javac: SCIP_JAVAC_OPTIONS_PREFIX is unset & exit /b 1 )
 if "%SCIP_OLD_JAVAC_OPTS%"=="" ( echo custom-javac: SCIP_OLD_JAVAC_OPTS is unset & exit /b 1 )
